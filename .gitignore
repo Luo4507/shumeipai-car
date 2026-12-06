@@ -1,0 +1,12 @@
+# 手势控制
+gesture.log
+gesture_err.log
+hand_landmarker.task   # 8MB模型文件, 可从 Google 重新下载
+
+# Python
+__pycache__/
+*.pyc
+
+# 系统
+Thumbs.db
+.DS_Store
