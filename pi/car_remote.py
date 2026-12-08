@@ -135,6 +135,26 @@ def autopilot():
         time.sleep(0.1)
 
 
+
+# ---------- 单轮控制 ----------
+wheel_timers = {"left": None, "right": None}
+
+def wheel_run(side, direction, v, dur):
+    motor = robot.left_motor if side == "left" else robot.right_motor
+    if wheel_timers[side]:
+        wheel_timers[side].cancel()
+    if direction == "stop":
+        motor.stop()
+        return
+    if direction == "forward":
+        motor.forward(v)
+    else:
+        motor.backward(v)
+    # 超时自动停(安全)
+    wheel_timers[side] = threading.Timer(dur, motor.stop)
+    wheel_timers[side].daemon = True
+    wheel_timers[side].start()
+
 # ---------- 轨迹序列(画圆/画方) ----------
 seq = {"id": 0}
 
@@ -498,6 +518,33 @@ def api_square():
 def api_map():
     api_map_start()
     return jsonify(ok=True, msg="房间测绘中(约30秒), 请保持小车周围无遮挡")
+
+
+@app.route("/api/wheel", methods=["POST"])
+def api_wheel():
+    side = request.args.get("side", "left")
+    direction = request.args.get("dir", "forward")
+    v = max(0.15, min(1.0, float(request.args.get("v", state["speed"]))))
+    dur = max(0.2, min(5.0, float(request.args.get("t", 1.0))))
+    if side not in ("left", "right") or direction not in ("forward", "backward", "stop"):
+        return jsonify(ok=False, msg="参数错误: side=left|right, dir=forward|backward|stop")
+    with lock:
+        if state["mode"] == "auto":
+            state["mode"] = "manual"
+        seq["id"] += 1
+    wheel_run(side, direction, v, dur)
+    return jsonify(ok=True, msg="%s轮 %s %.0f%% %ss" % (side, direction, v * 100, dur))
+
+
+@app.route("/api/distance")
+def api_distance():
+    # 单次测距(教学用): 云台回中测一次
+    servo.set_servo_angle(0, 90)
+    time.sleep(0.3)
+    d = measure_cm()
+    with lock:
+        state["front"] = d
+    return jsonify(ok=True, distance=d)
 
 @app.route("/api/<c>", methods=["POST"])
 def api(c):
