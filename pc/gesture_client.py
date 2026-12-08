@@ -217,7 +217,7 @@ class ShapeDetector:
 
 def main():
     skeleton = HandSkeleton(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                         "hand_landmarks_detector_full.onnx"))
+                                         "models", "hand_landmarks_detector_full.onnx"))
     print("hand skeleton model loaded")
 
     cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
@@ -433,5 +433,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
