@@ -1,7 +1,11 @@
-# 手势控制
-gesture.log
-gesture_err.log
-hand_landmarker.task   # 8MB模型文件, 可从 Google 重新下载
+# AI 模型 (见 pc/models/README.md)
+pc/models/*.onnx
+pc/models/*.task
+
+# 日志与调试产物
+*.log
+dbg_*.jpg
+cam_*.jpg
 
 # Python
 __pycache__/

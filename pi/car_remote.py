@@ -60,6 +60,9 @@ state = {
     "scan": [],          # [[角度, 距离], ...] 实时
     "scan_map": {},      # 角度 -> (距离, 时间戳)
     "auto_msg": "",
+    "map_points": [],    # 房间测绘 [[角度, 距离], ...]
+    "map_progress": "",
+    "map_done": False,
 }
 
 def sector_avg(lo, hi):
@@ -131,6 +134,89 @@ def autopilot():
                 robot.right(CRUISE); time.sleep(0.55)
         time.sleep(0.1)
 
+
+# ---------- 轨迹序列(画圆/画方) ----------
+seq = {"id": 0}
+
+def run_sequence(steps):
+    seq["id"] += 1
+    my_id = seq["id"]
+    def _run():
+        for fn, dur in steps:
+            if seq["id"] != my_id:
+                return
+            fn()
+            t0 = time.time()
+            while time.time() - t0 < dur:
+                if seq["id"] != my_id:
+                    robot.stop()
+                    return
+                time.sleep(0.05)
+        robot.stop()
+    threading.Thread(target=_run, daemon=True).start()
+
+def seq_circle():
+    # 差速圆弧: 左轮快右轮慢, 约9秒一圈
+    run_sequence([(lambda: setattr(robot, "value", (0.24, 0.12)), 9.0)])
+
+def seq_square():
+    steps = []
+    for _ in range(4):
+        steps += [(lambda: robot.forward(0.22), 2.0),
+                  (robot.stop, 0.2),
+                  (lambda: robot.left(0.22), 0.8),
+                  (robot.stop, 0.2)]
+    run_sequence(steps)
+
+
+# ---------- 房间测绘 ----------
+MAP_ROT_SPEED = 0.22
+MAP_ROT_TIME = 0.5    # 转45度所需秒数(可校准)
+
+def api_map_start():
+    with lock:
+        if state["mode"] == "auto":
+            state["mode"] = "manual"
+        state["map_points"] = []
+        state["map_done"] = False
+        state["map_progress"] = "准备中"
+    seq["id"] += 1
+    my_id = seq["id"]
+
+    def _run():
+        robot.stop()
+        servo.set_servo_angle(0, 90)
+        time.sleep(0.8)
+        for step in range(8):
+            if seq["id"] != my_id:
+                return
+            with lock:
+                state["map_progress"] = "%d/8" % (step + 1)
+            for a in range(45, 136, 15):
+                if seq["id"] != my_id:
+                    return
+                servo.set_servo_angle(0, a)
+                time.sleep(0.28)
+                d = measure_cm()
+                ang = (step * 45 + (a - 90)) % 360
+                with lock:
+                    state["map_points"].append([round(ang, 1), d])
+            robot.left(MAP_ROT_SPEED)
+            t0 = time.time()
+            while time.time() - t0 < MAP_ROT_TIME:
+                if seq["id"] != my_id:
+                    robot.stop()
+                    return
+                time.sleep(0.02)
+            robot.stop()
+            time.sleep(0.25)
+        servo.set_servo_angle(0, 90)
+        with lock:
+            state["map_done"] = True
+            state["map_progress"] = "完成!"
+
+    threading.Thread(target=_run, daemon=True).start()
+
 def watchdog():
     while True:
         time.sleep(0.2)
@@ -185,6 +271,7 @@ PAGE = """
 <div class="row">
   <button class="small" id="autoBtn">🤖 自动驾驶</button>
   <button class="small" id="scanBtn">📡 雷达扫描</button>
+  <button class="small" id="mapBtn">🗺 房间测绘</button>
 </div>
 <div class="row">
   <button class="small" id="beep">🔊 喇叭</button>
@@ -196,6 +283,8 @@ PAGE = """
   <input type="range" id="speed" min="15" max="100" value="30">
 </div>
 <canvas id="radar" width="320" height="180"></canvas>
+<canvas id="mapCv" width="320" height="320" style="margin-top:10px"></canvas>
+<div id="mapStatus" style="font-size:13px;color:#8a90a8;margin-top:4px"></div>
 <div id="dist">前方: -- cm</div>
 <div id="status">就绪</div>
 <script>
@@ -286,11 +375,55 @@ function drawRadar(points) {
 }
 drawRadar([]);
 
+// ---------- 房间测绘 ----------
+const mcv = document.getElementById('mapCv');
+const mctx = mcv.getContext('2d');
+const mapStatusEl = document.getElementById('mapStatus');
+function drawMap(points, done) {
+  const W = mcv.width, H = mcv.height, cx = W/2, cy = H/2, R = 145;
+  mctx.clearRect(0, 0, W, H);
+  mctx.strokeStyle = '#1f5c38';
+  for (let ring = 1; ring <= 3; ring++) {
+    mctx.beginPath(); mctx.arc(cx, cy, R*ring/3, 0, 7); mctx.stroke();
+    mctx.fillStyle = '#2d7a4d'; mctx.font = '10px sans-serif';
+    mctx.fillText((ring*100)+'cm', cx + R*ring/3 - 30, cy - 4);
+  }
+  const pts = points.map(p => {
+    const rad = p[0] * Math.PI / 180;
+    const r = Math.min(p[1], 300) / 300 * R;
+    return [cx + r * Math.sin(rad), cy - r * Math.cos(rad), p[1], p[0]];
+  });
+  mctx.strokeStyle = done ? '#2ecc71' : '#27ae60';
+  mctx.lineWidth = 2;
+  for (let i = 1; i < pts.length; i++) {
+    let da = Math.abs(pts[i][3] - pts[i-1][3]);
+    if (da > 180) da = 360 - da;
+    if (da < 20 && Math.abs(pts[i][2] - pts[i-1][2]) < 30) {
+      mctx.beginPath(); mctx.moveTo(pts[i-1][0], pts[i-1][1]);
+      mctx.lineTo(pts[i][0], pts[i][1]); mctx.stroke();
+    }
+  }
+  mctx.lineWidth = 1;
+  mctx.fillStyle = '#e74c3c';
+  for (const p of pts) { mctx.beginPath(); mctx.arc(p[0], p[1], 2.5, 0, 7); mctx.fill(); }
+  mctx.fillStyle = '#f1c40f';
+  mctx.beginPath(); mctx.moveTo(cx, cy - 9); mctx.lineTo(cx - 6, cy + 7);
+  mctx.lineTo(cx + 6, cy + 7); mctx.closePath(); mctx.fill();
+}
+drawMap([], false);
+document.getElementById('mapBtn').onclick = async () => {
+  const r = await fetch('/api/map', {method:'POST'});
+  const j = await r.json();
+  statusEl.textContent = j.msg;
+};
+
 setInterval(async () => {
   try {
     const r = await fetch('/api/status');
     const j = await r.json();
     if (j.front !== null) distEl.textContent = '前方: ' + j.front + ' cm';
+    if (j.map_points && j.map_points.length) drawMap(j.map_points, j.map_done);
+    if (j.map_progress) mapStatusEl.textContent = '测绘进度: ' + j.map_progress;
     if (j.mode === 'auto') {
       if (j.scan && j.scan.length) drawRadar(j.scan);
       if (j.auto_msg) statusEl.textContent = j.auto_msg;
@@ -312,7 +445,10 @@ def index():
 def api_status():
     with lock:
         return jsonify(mode=state["mode"], front=state["front"],
-                       scan=state["scan"], auto_msg=state["auto_msg"])
+                       scan=state["scan"], auto_msg=state["auto_msg"],
+                       map_points=state["map_points"],
+                       map_progress=state["map_progress"],
+                       map_done=state["map_done"])
 
 @app.route("/api/auto", methods=["POST"])
 def api_auto():
@@ -340,11 +476,36 @@ def api_scan():
         state["scan"] = pts
     return jsonify(ok=True, points=pts)
 
+
+@app.route("/api/arc", methods=["POST"])
+def api_arc():
+    with lock:
+        if state["mode"] == "auto":
+            state["mode"] = "manual"
+    seq_circle()
+    return jsonify(ok=True, msg="圆形行驶中(约9秒)")
+
+@app.route("/api/square", methods=["POST"])
+def api_square():
+    with lock:
+        if state["mode"] == "auto":
+            state["mode"] = "manual"
+    seq_square()
+    return jsonify(ok=True, msg="方形行驶中")
+
+
+@app.route("/api/map", methods=["POST"])
+def api_map():
+    api_map_start()
+    return jsonify(ok=True, msg="房间测绘中(约30秒), 请保持小车周围无遮挡")
+
 @app.route("/api/<c>", methods=["POST"])
 def api(c):
     with lock:
         state["last_cmd"] = time.time()
         s = state["speed"]
+        if c in ("forward", "backward", "left", "right", "stop", "spin"):
+            seq["id"] += 1          # 取消正在执行的轨迹序列
         manual_needed = c in ("forward", "backward", "left", "right")
         if manual_needed and state["mode"] == "auto":
             state["mode"] = "manual"
